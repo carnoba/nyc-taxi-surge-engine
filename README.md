@@ -15,7 +15,7 @@ This project demonstrates a complete engineering lifecycle for high-volume data:
 3. **Predictive Modeling**: High-precision gradient boosting models trained to estimate surge pricing with minimal latency.
 4. **Interactive Simulation**: A real-time dashboard to visualize and interact with predictive surge scenarios.
 
-## ✨ Premium Features
+## Features
 
 - **Scalable Spark Pipeline**: Efficiently processes multi-gigabyte Parquet files without memory bottlenecks.
 - **Geospatial Intelligence**: Analyzes demand patterns across NYC's complex grid to identify "Saturation Zones."
