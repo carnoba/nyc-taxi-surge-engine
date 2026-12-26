@@ -1,11 +1,19 @@
-# Data and Outputs
+﻿# Data and Outputs
 2024/
-output/
+output/*
+!output/models/
+!output/models/surge_model.json
+!output/models/feature_names.json
+!output/models/feature_importance.csv
 tmp/
 *.parquet
 *.csv
+!output/models/feature_importance.csv
 
 # Python
 __pycache__/
+*.pyc
+.pytest_cache/
 venv/
 .env
+.streamlit/secrets.toml

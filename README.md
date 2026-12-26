@@ -1,70 +1,41 @@
-# 🚖 NYC Taxi Surge Engine: High-Concurrency Predictive Modeling
+# NYC Taxi Surge Pricing Engine
 
-[![Apache Spark](https://img.shields.io/badge/Apache-Spark-E25A1C?logo=apachespark&logoColor=white)](https://spark.apache.org/)
-[![Python](https://img.shields.io/badge/Python-3.9%2B-blue?logo=python)](https://www.python.org/)
-[![Gradient Boosting](https://img.shields.io/badge/Model-XGBoost/LightGBM-orange)](https://github.com/carnoba)
-[![Data Format](https://img.shields.io/badge/Data-Parquet-003B57)](https://parquet.apache.org/)
+Streamlit dashboard and PySpark/XGBoost pipeline for NYC TLC taxi surge-pricing simulation.
 
-**NYC Taxi Surge Engine** is a professional-grade Big Data and Machine Learning system architected to solve the dynamic pricing challenges in urban mobility. This engine handles the massive NYC TLC dataset, processing millions of rows via Spark to predict real-time surge multipliers based on hyper-local demand/supply imbalances.
+## What this repo contains
 
-## 🚀 The Data Science Lifecycle
+- `app.py`: Streamlit simulation dashboard (serving entrypoint). Loads lightweight model artifacts from `output/models/`.
+- `etl_pipeline.py`, `feature_engineering.py`, `model_training.py`, `run_pipeline.py`: offline PySpark/XGBoost pipeline scripts (not required for Streamlit Cloud serving).
+- `output/models/`: small schema-compatible demo artifacts used by the hosted dashboard.
 
-This project demonstrates a complete engineering lifecycle for high-volume data:
-1. **Ingestion**: Raw Parquet data ingestion using Apache Spark for distributed processing.
-2. **ETL & Engineering**: Advanced feature engineering including rolling window demand metrics and geospatial binning.
-3. **Predictive Modeling**: High-precision gradient boosting models trained to estimate surge pricing with minimal latency.
-4. **Interactive Simulation**: A real-time dashboard to visualize and interact with predictive surge scenarios.
+## Data and model note
 
-## Features
+The pipeline is designed for NYC TLC trip data (2.8M+ rows) with feature engineering and XGBoost training. The hosted Streamlit app does **not** load raw trip data. It uses bundled demo model artifacts (`surge_model.json`, `feature_names.json`, `feature_importance.csv`) so the app can run on Streamlit Community Cloud.
 
-- **Scalable Spark Pipeline**: Efficiently processes multi-gigabyte Parquet files without memory bottlenecks.
-- **Geospatial Intelligence**: Analyzes demand patterns across NYC's complex grid to identify "Saturation Zones."
-- **Dynamic Pricing Algorithm**: Implements an asymmetric loss function to prioritize pricing accuracy during peak demand surges.
-- **Visual Analytics Hub**: Interactive graphs and maps showcasing historical vs. predicted surge trends.
+The demo artifacts are synthetic-trained and schema-compatible for interactive simulation. For production metrics, run the full pipeline locally and replace the files in `output/models/`.
 
-## 🛠 Tech Stack
+## Run the dashboard locally
 
-- **Data Engineering**: Apache Spark, PySpark, Pandas
-- **Machine Learning**: XGBoost, Scikit-learn
-- **Visualization**: Streamlit / Plotly
-- **Infrastructure**: Parquet Columnar Storage
-
-## 📁 Repository Structure
-
-```
-├── spark_pipeline/       # Spark ETL and feature engineering logic
-├── models/               # Trained surge prediction models
-├── dashboard/            # Interactive Streamlit application
-├── data/                 # Sample Parquet datasets (schema only)
-└── README.md             # Documentation
+```bash
+pip install -r requirements.txt
+streamlit run app.py
 ```
 
-## ⚙️ How to Run
+## Deploy on Streamlit Community Cloud
 
-1. **Clone the repository**:
-   ```bash
-   git clone https://github.com/carnoba/nyc-taxi-surge-engine.git
-   ```
-2. **Environment Setup**:
-   Ensure you have a Java environment for Spark and install Python requirements:
-   ```bash
-   pip install pyspark xgboost streamlit pandas
-   ```
-3. **Trigger the Pipeline**:
-   ```bash
-   python spark_pipeline/orchestrate.py
-   ```
+- Repository: `carnoba/nyc-taxi-surge-engine`
+- Branch: `main`
+- Main file path: `app.py`
+- Python version: 3.11+ recommended
+- Secrets: none required
 
-## 🤝 Contributing
+Use `requirements.txt` for the hosted app (lightweight, no PySpark/Java). Use `requirements-pipeline.txt` only for local pipeline/training work.
 
-We welcome optimizations in the Spark execution plan or improvements to the surge pricing model. Feel free to fork and open a PR!
+## Pipeline (local/offline)
 
-## ⭐ Star the Project!
+The pipeline scripts require a Java/Spark environment and the raw NYC TLC dataset (not included in this repo).
 
-If this engine helps your understanding of Big Data or Surge Pricing, please give it a **Star**! 🌟
-
----
-**Engineered by [Carnoba](https://github.com/carnoba)**
-
-#Tags
-#DataEngineering #ApacheSpark #NYC #MachineLearning #SurgePricing #Python #BigData #PySpark #PredictiveModeling #UrbanMobility
+```bash
+pip install -r requirements-pipeline.txt
+python run_pipeline.py
+```
