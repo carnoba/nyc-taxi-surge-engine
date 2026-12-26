@@ -1,4 +1,5 @@
 ﻿import json
+import math
 from pathlib import Path
 
 import pandas as pd
@@ -104,11 +105,16 @@ def main():
             m = metrics.get("metrics", {})
             c = metrics.get("compute", {})
             files = ", ".join(d.get("files", []))
+            split_type = s.get("type", "")
+            if split_type == "chronological_80_20_by_pickup_hour_no_shuffle":
+                split_label = "Chronological 80/20 by pickup_hour (no shuffle)"
+            else:
+                split_label = split_type.replace("_", " ").capitalize() if split_type else "Not recorded"
             st.markdown(
                 f"""
 - **Data:** {d.get('source', 'NYC TLC Yellow Taxi')} — {files}. Raw rows: {d.get('raw_rows_total', 0):,}; cleaned: {d.get('cleaned_rows_total', 0):,}; range: {d.get('date_range', {}).get('start', '?')} to {d.get('date_range', {}).get('end', '?')}.
 - **Aggregation:** {a.get('grain', '')}. Active zones: {a.get('active_zone_count', '?')} ({a.get('active_zone_rule', '')}). Grid: {a.get('hour_grid', '')}. Zone-hour rows: {a.get('zone_hour_rows', 0):,}; model rows after lag warmup: train {a.get('model_rows_after_lag_warmup', {}).get('train', 0):,}, val {a.get('model_rows_after_lag_warmup', {}).get('val', 0):,}.
-- **Split:** {s.get('type', '')}. Split hour: {s.get('split_hour', '?')} (train hours={s.get('train_hours', '?')}, val hours={s.get('val_hours', '?')}).
+- **Split:** {split_label}. Split hour: {s.get('split_hour', '?')} (train hours={s.get('train_hours', '?')}, val hours={s.get('val_hours', '?')}).
 - **Weather:** {metrics.get('weather_source', 'not recorded')}.
 - **Leakage audit:** target is `surge_ratio = clip(demand / train_baseline, 0.25, 5.0)`; `train_baseline` computed from TRAIN rows only by (zone,hour,day_of_week) and used as denominator (not an X feature). No current-window demand/fare/trip columns in X; lag/rolling features use `shift(>=1)`.
 - **Validation (chronological tail):** XGBoost RMSE {m.get('xgboost', {}).get('rmse', 0):.4f}, MAE {m.get('xgboost', {}).get('mae', 0):.4f}, R² {m.get('xgboost', {}).get('r2', 0):.4f} vs Global Mean RMSE {m.get('baseline_global_mean', {}).get('rmse', 0):.4f} (R² {m.get('baseline_global_mean', {}).get('r2', 0):.4f}), Seasonal lag-168h RMSE {m.get('baseline_seasonal_lag_168h', {}).get('rmse', 0):.4f} (R² {m.get('baseline_seasonal_lag_168h', {}).get('r2', 0):.4f}), Persistence lag-1h RMSE {m.get('baseline_persistence_lag_1h', {}).get('rmse', 0):.4f} (R² {m.get('baseline_persistence_lag_1h', {}).get('r2', 0):.4f}).
@@ -167,7 +173,7 @@ def main():
     weather_inputs = {}
     if has_weather:
         st.sidebar.subheader("Weather (forecast/observed)")
-        temp_f = st.sidebar.slider("Temperature (F)", -10, 110, 45)
+        temp_f = st.sidebar.slider("Temperature (F)", -10, 110, 38)
         precip_in = st.sidebar.slider("Precipitation (inches/hour)", 0.0, 1.0, 0.0, step=0.01)
         wind_mph = st.sidebar.slider("Wind speed (mph)", 0.0, 60.0, 8.0, step=0.5)
         is_rain = 1 if precip_in >= 0.02 and temp_f > 32 else 0
@@ -181,7 +187,7 @@ def main():
         }
 
     # Build feature row
-    def make_input(hour_v: int, dow_v: int, lag1: float, lag2: float, lag24: float, lag168: float, roll3: float, roll24: float, base_row: pd.Series) -> pd.DataFrame:
+    def make_input(hour_v: int, dow_v: int, lag1: float, lag2: float, lag24: float, lag168: float, roll3: float, roll24: float) -> pd.DataFrame:
         # approximate day_of_month as 15 for profile view; exact value not critical
         values = {
             "hour": float(hour_v),
@@ -189,10 +195,10 @@ def main():
             "day_of_month": 15.0,
             "is_weekend": 1.0 if dow_v >= 5 else 0.0,
             "is_rush_hour": 1.0 if hour_v in [7, 8, 9, 16, 17, 18, 19] else 0.0,
-            "hour_sin": float(__import__("math").sin(2 * __import__("math").pi * hour_v / 24)),
-            "hour_cos": float(__import__("math").cos(2 * __import__("math").pi * hour_v / 24)),
-            "dow_sin": float(__import__("math").sin(2 * __import__("math").pi * dow_v / 7)),
-            "dow_cos": float(__import__("math").cos(2 * __import__("math").pi * dow_v / 7)),
+            "hour_sin": math.sin(2 * math.pi * hour_v / 24),
+            "hour_cos": math.cos(2 * math.pi * hour_v / 24),
+            "dow_sin": math.sin(2 * math.pi * dow_v / 7),
+            "dow_cos": math.cos(2 * math.pi * dow_v / 7),
             "PULocationID": float(pu_location),
             "demand_lag_1h": float(lag1),
             "demand_lag_2h": float(lag2),
@@ -205,11 +211,12 @@ def main():
         # fill any missing expected feature with 0
         return pd.DataFrame([{name: float(values.get(name, 0.0)) for name in feature_names}])[feature_names]
 
-    input_df = make_input(hour, day_of_week, lag_1h, lag_2h, lag_24h, lag_168h, roll_3h, roll_24h, row)
+    input_df = make_input(hour, day_of_week, lag_1h, lag_2h, lag_24h, lag_168h, roll_3h, roll_24h)
     dmatrix = xgb.DMatrix(input_df, feature_names=feature_names)
-    pred_ratio = float(model.predict(dmatrix)[0])
-    pred_ratio_display = clamp(pred_ratio, 1.0, 5.0)
-    pred_demand = pred_ratio * train_baseline
+    pred_ratio_raw = float(model.predict(dmatrix)[0])
+    pred_ratio_model = clamp(pred_ratio_raw, 0.25, 5.0)  # training target range
+    pred_ratio_display = clamp(pred_ratio_model, 1.0, 5.0)  # surge multiplier floor
+    pred_demand = pred_ratio_model * train_baseline
 
     if pred_ratio_display < 1.2:
         level = "Low"
@@ -217,6 +224,12 @@ def main():
         level = "Moderate"
     else:
         level = "High"
+
+    raw_note = ""
+    if pred_ratio_model < 1.0:
+        raw_note = f"<p style='margin:6px 0 0; color:#9ca3af; font-size:0.9rem;'>Raw ratio: {pred_ratio_model:.2f}x · Surge multiplier floored at 1.00x (below baseline).</p>"
+    else:
+        raw_note = f"<p style='margin:6px 0 0; color:#9ca3af; font-size:0.9rem;'>Raw ratio: {pred_ratio_model:.2f}x (no floor applied).</p>"
 
     col1, col2 = st.columns([1, 1])
     with col1:
@@ -226,6 +239,7 @@ def main():
             <h4 style='margin:0; color:#888;'>PREDICTED SURGE MULTIPLIER</h4>
             <h1 style='margin:0; font-size: 4.2rem; color:#ffcc00;'>{pred_ratio_display:.2f}x</h1>
             <p style='margin:0; color:#d1d5db;'>{level} demand pressure · {zone_name}, {borough}</p>
+            {raw_note}
         </div>
         """,
             unsafe_allow_html=True,
@@ -245,6 +259,7 @@ def main():
             go.Indicator(
                 mode="gauge+number",
                 value=pred_ratio_display,
+                number={"valueformat": ".2f", "suffix": "x"},
                 domain={"x": [0, 1], "y": [0, 1]},
                 title={"text": "Surge multiplier", "font": {"size": 22}},
                 gauge={
@@ -270,7 +285,7 @@ def main():
         if importance_df is not None and not importance_df.empty:
             fig_imp = go.Figure(go.Bar(x=importance_df["importance_gain"], y=importance_df["feature"], orientation="h", marker_color="#ffcc00"))
             fig_imp.update_layout(
-                title="Top features by gain (chronological validation model)",
+                title="Top features by gain",
                 paper_bgcolor="rgba(0,0,0,0)",
                 plot_bgcolor="rgba(0,0,0,0)",
                 font={"color": "white"},
@@ -283,35 +298,53 @@ def main():
 
         st.subheader("Input state")
         st.table(pd.DataFrame({
-            "Feature": ["Zone baseline (trips/hr)", "Lag 1h", "Lag 24h", "Lag 168h", "Rolling 24h mean"],
+            "Feature": ["Zone baseline (trips/hr)", "Lag 1h", "Lag 24h", "Lag 168h", "Rolling 24h mean (zone typical)"],
             "Value": [f"{train_baseline:.1f}", f"{lag_1h:.1f}", f"{lag_24h:.1f}", f"{lag_168h:.1f}", f"{roll_24h:.1f}"],
         }))
+        st.caption("Rolling 24h mean is the train-period typical value for this zone/hour/day from `zone_baselines.csv` (not computed from the four lag inputs).")
 
     # 24-hour profile for selected zone/day
     st.subheader("24-hour surge profile (selected zone/day)")
-    st.caption("Profile uses the selected recent-demand inputs as context; each hour uses that hour's train-only baseline from zone_baselines.csv.")
+    st.caption(
+        "Profile uses the selected recent-demand inputs as fixed context; each hour uses that hour's train-only baseline and zone-typical rolling-24h mean from `zone_baselines.csv`. "
+        "The line shows the unclamped model ratio (training range 0.25–5.0x); 1.0x is the baseline / surge floor reference."
+    )
     profile_rows = []
     zone_day = baselines[(baselines["PULocationID"] == pu_location) & (baselines["day_of_week"] == day_of_week)].set_index("hour")
     for h in range(24):
         base_row_h = zone_day.loc[h] if h in zone_day.index else row
-        inp = make_input(h, day_of_week, lag_1h, lag_2h, lag_24h, lag_168h, roll_3h, float(base_row_h.get("typical_roll_24h_mean", roll_24h)), base_row_h)
-        p = float(model.predict(xgb.DMatrix(inp, feature_names=feature_names))[0])
-        p = clamp(p, 1.0, 5.0)
-        profile_rows.append({"hour": h, "predicted_surge": p, "train_baseline": float(base_row_h.get("train_baseline", train_baseline))})
+        inp = make_input(h, day_of_week, lag_1h, lag_2h, lag_24h, lag_168h, roll_3h, float(base_row_h.get("typical_roll_24h_mean", roll_24h)))
+        p_raw = float(model.predict(xgb.DMatrix(inp, feature_names=feature_names))[0])
+        p_model = clamp(p_raw, 0.25, 5.0)
+        profile_rows.append({
+            "hour": h,
+            "predicted_ratio": p_model,
+            "predicted_surge_display": clamp(p_model, 1.0, 5.0),
+            "train_baseline": float(base_row_h.get("train_baseline", train_baseline)),
+        })
     profile = pd.DataFrame(profile_rows)
 
+    y_min = min(0.8, float(profile["predicted_ratio"].min()) - 0.05)
+    y_max = max(1.5, float(profile["predicted_ratio"].max()) + 0.1)
+
     fig_prof = go.Figure()
-    fig_prof.add_trace(go.Scatter(x=profile["hour"], y=profile["predicted_surge"], mode="lines+markers", name="Predicted surge", line={"color": "#ffcc00"}))
-    fig_prof.add_hline(y=1.0, line_dash="dash", line_color="#6b7280", annotation_text="Baseline (1.0x)")
+    fig_prof.add_trace(go.Scatter(
+        x=profile["hour"],
+        y=profile["predicted_ratio"],
+        mode="lines+markers",
+        name="Predicted ratio (unclamped)",
+        line={"color": "#ffcc00"},
+    ))
+    fig_prof.add_hline(y=1.0, line_dash="dash", line_color="#6b7280", annotation_text="1.0x baseline / surge floor")
     fig_prof.update_layout(
-        title=f"Predicted surge by hour — {zone_name} ({DAY_NAMES[day_of_week]})",
+        title=f"Predicted demand/baseline ratio by hour — {zone_name} ({DAY_NAMES[day_of_week]})",
         xaxis_title="Hour of day",
-        yaxis_title="Surge multiplier",
+        yaxis_title="Demand / baseline ratio",
         paper_bgcolor="rgba(0,0,0,0)",
         plot_bgcolor="rgba(0,0,0,0)",
         font={"color": "white"},
         margin={"l": 20, "r": 20, "t": 50, "b": 20},
-        yaxis={"range": [0.8, max(2.5, float(profile["predicted_surge"].max()) + 0.2)]},
+        yaxis={"range": [y_min, y_max]},
     )
     st.plotly_chart(fig_prof, width='stretch')
 
