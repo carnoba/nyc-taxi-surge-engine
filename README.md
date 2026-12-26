@@ -1,7 +1,8 @@
 # NYC Taxi Surge Pricing Engine
 
 
-<img width="2688" height="1512" alt="NYC_Image (1)" src="https://github.com/user-attachments/assets/82639ab4-0e49-41a2-acea-e8d106003790" />
+<img width="2688" height="1512" alt="NYC_Image (2)" src="https://github.com/user-attachments/assets/61605503-197a-4d31-9029-ce25a0890dcc" />
+
 
 
 
