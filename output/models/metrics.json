@@ -1,0 +1,135 @@
+{
+  "trained_at_utc": "2026-12-26T13:46:59.118326+00:00",
+  "dataset": {
+    "source": "NYC TLC Yellow Taxi trip records (public CloudFront parquet)",
+    "files": [
+      "yellow_tripdata_2024-01.parquet",
+      "yellow_tripdata_2024-02.parquet"
+    ],
+    "zone_lookup": "taxi_zone_lookup.csv",
+    "raw_row_counts": {
+      "yellow_tripdata_2024-01.parquet": 2964624,
+      "yellow_tripdata_2024-02.parquet": 3007526
+    },
+    "raw_rows_total": 5972150,
+    "cleaned_rows_total": 5949019,
+    "date_range": {
+      "start": "2024-01-01 00:00:00",
+      "end": "2024-02-29 23:00:00"
+    },
+    "months": [
+      "2024-01",
+      "2024-02"
+    ]
+  },
+  "aggregation": {
+    "grain": "one row per (PULocationID, pickup_hour)",
+    "active_zone_rule": "zones with >= 500 trips in selected months",
+    "active_zone_count": 134,
+    "hour_grid": "complete hourly grid per active zone; missing hours filled with demand=0",
+    "zone_hour_rows": 192960,
+    "model_rows_after_lag_warmup": {
+      "train": 131856,
+      "val": 38592
+    }
+  },
+  "target": "surge_ratio = clip(demand / train_baseline, 0.25, 5.0); display surge_multiplier = clip(pred, 1.0, 5.0)",
+  "split": {
+    "type": "chronological_80_20_by_pickup_hour_no_shuffle",
+    "split_hour": "2024-02-18 00:00:00",
+    "train_hours": 1152,
+    "val_hours": 288
+  },
+  "weather_source": "open-meteo archive (2024-01-01..2024-02-29, NYC Central Park approx)",
+  "features": [
+    "hour",
+    "day_of_week",
+    "day_of_month",
+    "is_weekend",
+    "is_rush_hour",
+    "hour_sin",
+    "hour_cos",
+    "dow_sin",
+    "dow_cos",
+    "PULocationID",
+    "demand_lag_1h",
+    "demand_lag_2h",
+    "demand_lag_24h",
+    "demand_lag_168h",
+    "demand_roll_3h_mean",
+    "demand_roll_24h_mean",
+    "temperature_f",
+    "precipitation_in",
+    "wind_speed_mph",
+    "is_rain",
+    "is_snow"
+  ],
+  "leakage_audit": {
+    "dropped_current_window_columns": [
+      "demand_60min",
+      "demand_30min",
+      "demand_15min",
+      "supply_baseline",
+      "demand_zscore",
+      "demand_acceleration",
+      "demand_trend",
+      "fare_amount",
+      "total_amount",
+      "fare_per_mile",
+      "fare_per_minute",
+      "trip_distance",
+      "trip_duration_minutes",
+      "speed_mph",
+      "congestion_indicator",
+      "DOLocationID",
+      "passenger_count"
+    ],
+    "lag_rule": "all demand lags/rolling means computed from shift(>=1) within each PULocationID",
+    "baseline_rule": "train_baseline computed from TRAIN rows only (PULocationID,hour,day_of_week) with fallbacks; used as evaluation/app denominator, not an X feature"
+  },
+  "model": {
+    "type": "XGBoost reg:squarederror",
+    "params": {
+      "objective": "reg:squarederror",
+      "max_depth": 8,
+      "learning_rate": 0.05,
+      "subsample": 0.8,
+      "colsample_bytree": 0.8,
+      "min_child_weight": 5,
+      "reg_alpha": 0.1,
+      "reg_lambda": 1.0,
+      "gamma": 0.1,
+      "seed": 42,
+      "eval_metric": "rmse",
+      "tree_method": "hist"
+    },
+    "best_iteration": 166
+  },
+  "metrics": {
+    "xgboost": {
+      "rmse": 0.6870121425943916,
+      "mae": 0.4382709210167747,
+      "r2": 0.1300601531138622
+    },
+    "baseline_global_mean": {
+      "rmse": 0.7446501724083451,
+      "mae": 0.5261528355808414,
+      "r2": -0.022033159281700243
+    },
+    "baseline_seasonal_lag_168h": {
+      "rmse": 0.8897491251136745,
+      "mae": 0.5435106133336342,
+      "r2": -0.4591352083860165
+    },
+    "baseline_persistence_lag_1h": {
+      "rmse": 0.9503925667750847,
+      "mae": 0.5860892856865183,
+      "r2": -0.6648168374791612
+    }
+  },
+  "compute": {
+    "platform": "Modal",
+    "spec": "cpu=4, memory=16GB",
+    "wall_seconds": 10.53
+  }
+}

@@ -5,10 +5,13 @@ output/*
 !output/models/surge_model.json
 !output/models/feature_names.json
 !output/models/feature_importance.csv
+!output/models/zone_baselines.csv
+!output/models/metrics.json
 tmp/
 *.parquet
 *.csv
 !output/models/feature_importance.csv
+!output/models/zone_baselines.csv
 
 # Python
 __pycache__/

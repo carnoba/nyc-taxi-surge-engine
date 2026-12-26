@@ -10,8 +10,8 @@ import xgboost as xgb
 # PAGE CONFIG & STYLING
 # -----------------------------------------------------------------------------
 st.set_page_config(
-    page_title="NYC Surge Pricing Dashboard",
-    page_icon="ðŸš•",
+    page_title="NYC Taxi Surge Pricing Dashboard",
+    page_icon="🚕",
     layout="wide",
 )
 
@@ -24,6 +24,7 @@ st.markdown(
         padding: 20px;
         border-left: 5px solid #ffcc00;
         box-shadow: 2px 2px 10px rgba(0,0,0,0.5);
+        margin-bottom: 12px;
     }
 </style>
 """,
@@ -31,19 +32,20 @@ st.markdown(
 )
 
 ROOT = Path(__file__).resolve().parent
-MODEL_PATH = ROOT / "output" / "models" / "surge_model.json"
-FEATURE_NAMES_PATH = ROOT / "output" / "models" / "feature_names.json"
-IMPORTANCE_PATH = ROOT / "output" / "models" / "feature_importance.csv"
+MODEL_DIR = ROOT / "output" / "models"
+MODEL_PATH = MODEL_DIR / "surge_model.json"
+FEATURE_NAMES_PATH = MODEL_DIR / "feature_names.json"
+IMPORTANCE_PATH = MODEL_DIR / "feature_importance.csv"
+BASELINES_PATH = MODEL_DIR / "zone_baselines.csv"
+METRICS_PATH = MODEL_DIR / "metrics.json"
+
+DAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 
 
-# -----------------------------------------------------------------------------
-# DATA LOADING (CACHED)
-# -----------------------------------------------------------------------------
 @st.cache_resource(show_spinner=False)
 def load_model():
     if not MODEL_PATH.exists() or not FEATURE_NAMES_PATH.exists():
         return None, None
-
     booster = xgb.Booster()
     booster.load_model(str(MODEL_PATH))
     feature_names = json.loads(FEATURE_NAMES_PATH.read_text(encoding="utf-8"))
@@ -55,106 +57,194 @@ def load_importance():
     if not IMPORTANCE_PATH.exists():
         return None
     df = pd.read_csv(IMPORTANCE_PATH, usecols=["feature", "importance_gain"])
-    return df.head(10).copy()
+    return df.head(12).copy()
 
 
-# -----------------------------------------------------------------------------
-# DASHBOARD UI
-# -----------------------------------------------------------------------------
+@st.cache_data(show_spinner=False)
+def load_baselines():
+    if not BASELINES_PATH.exists():
+        return None
+    df = pd.read_csv(BASELINES_PATH)
+    needed = {
+        "PULocationID", "Zone", "Borough", "hour", "day_of_week", "train_baseline",
+        "typical_lag_1h", "typical_lag_24h", "typical_lag_168h", "typical_roll_24h_mean",
+    }
+    if not needed.issubset(df.columns):
+        return None
+    return df
+
+
+@st.cache_data(show_spinner=False)
+def load_metrics():
+    if not METRICS_PATH.exists():
+        return None
+    return json.loads(METRICS_PATH.read_text(encoding="utf-8"))
+
+
+def clamp(v: float, lo: float, hi: float) -> float:
+    return max(lo, min(hi, v))
+
+
+def fmt_pct(x: float) -> str:
+    return f"{x * 100:.0f}%"
+
+
 def main():
     st.title("NYC Taxi Surge Pricing Dashboard")
     st.caption(
-        "Simulation dashboard for the NYC TLC surge-pricing pipeline (XGBoost model + precomputed feature importance)."
+        "Leak-free zone-hour surge forecasting demo (NYC TLC 2024 data, Modal-trained XGBoost)."
     )
 
+    metrics = load_metrics()
     with st.expander("Data & methodology", expanded=False):
-        st.markdown(
-            """
-- **Pipeline (offline, not run on Streamlit Cloud):** PySpark ETL/feature engineering on NYC TLC trip records (2.8M+ rows) with weather/geospatial features, then XGBoost training.
-- **This hosted app:** loads a small, schema-compatible model artifact and feature-importance table for interactive what-if simulation. It does **not** load raw 2.8M-row trip data in the browser.
-- **Model artifact note:** the bundled `output/models/*` files in this repo are a lightweight demo model trained on synthetic data with the same feature schema, so the dashboard runs on Streamlit Cloud. For production metrics, run the full pipeline locally and replace the artifacts.
+        if metrics:
+            d = metrics.get("dataset", {})
+            a = metrics.get("aggregation", {})
+            s = metrics.get("split", {})
+            m = metrics.get("metrics", {})
+            c = metrics.get("compute", {})
+            files = ", ".join(d.get("files", []))
+            st.markdown(
+                f"""
+- **Data:** {d.get('source', 'NYC TLC Yellow Taxi')} — {files}. Raw rows: {d.get('raw_rows_total', 0):,}; cleaned: {d.get('cleaned_rows_total', 0):,}; range: {d.get('date_range', {}).get('start', '?')} to {d.get('date_range', {}).get('end', '?')}.
+- **Aggregation:** {a.get('grain', '')}. Active zones: {a.get('active_zone_count', '?')} ({a.get('active_zone_rule', '')}). Grid: {a.get('hour_grid', '')}. Zone-hour rows: {a.get('zone_hour_rows', 0):,}; model rows after lag warmup: train {a.get('model_rows_after_lag_warmup', {}).get('train', 0):,}, val {a.get('model_rows_after_lag_warmup', {}).get('val', 0):,}.
+- **Split:** {s.get('type', '')}. Split hour: {s.get('split_hour', '?')} (train hours={s.get('train_hours', '?')}, val hours={s.get('val_hours', '?')}).
+- **Weather:** {metrics.get('weather_source', 'not recorded')}.
+- **Leakage audit:** target is `surge_ratio = clip(demand / train_baseline, 0.25, 5.0)`; `train_baseline` computed from TRAIN rows only by (zone,hour,day_of_week) and used as denominator (not an X feature). No current-window demand/fare/trip columns in X; lag/rolling features use `shift(>=1)`.
+- **Validation (chronological tail):** XGBoost RMSE {m.get('xgboost', {}).get('rmse', 0):.4f}, MAE {m.get('xgboost', {}).get('mae', 0):.4f}, R² {m.get('xgboost', {}).get('r2', 0):.4f} vs Global Mean RMSE {m.get('baseline_global_mean', {}).get('rmse', 0):.4f} (R² {m.get('baseline_global_mean', {}).get('r2', 0):.4f}), Seasonal lag-168h RMSE {m.get('baseline_seasonal_lag_168h', {}).get('rmse', 0):.4f} (R² {m.get('baseline_seasonal_lag_168h', {}).get('r2', 0):.4f}), Persistence lag-1h RMSE {m.get('baseline_persistence_lag_1h', {}).get('rmse', 0):.4f} (R² {m.get('baseline_persistence_lag_1h', {}).get('r2', 0):.4f}).
+- **Compute:** {c.get('platform', '?')} ({c.get('spec', '?')}), wall time {c.get('wall_seconds', '?')}s. Model artifacts are synthetic-free (trained on real TLC data).
 """
-        )
+            )
+        else:
+            st.markdown(
+                "- Model/metrics metadata not found. Run `modal run train_modal.py` to generate real artifacts."
+            )
 
     model, feature_names = load_model()
-    if model is None:
+    baselines = load_baselines()
+    if model is None or feature_names is None or baselines is None:
         st.error(
-            "Model files not found: `output/models/surge_model.json` and `output/models/feature_names.json`."
+            "Required artifacts missing. Expected: `output/models/surge_model.json`, `feature_names.json`, `zone_baselines.csv`."
         )
-        st.info(
-            "Run the local pipeline to generate production artifacts, or keep the bundled demo artifacts in `output/models/`."
-        )
+        st.info("Run `modal run train_modal.py` to generate leak-free artifacts.")
         return
 
-    st.sidebar.header("Simulation controls")
-    with st.sidebar:
-        st.subheader("Time")
-        hour = st.slider("Hour of day", 0, 23, 14, help="24-hour format")
-        day_of_week = st.selectbox(
-            "Day of week",
-            options=[0, 1, 2, 3, 4, 5, 6],
-            format_func=lambda x: ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][x],
-        )
+    # Sidebar inputs (known before the hour starts)
+    st.sidebar.header("Prediction inputs")
+    boroughs = sorted(baselines["Borough"].dropna().unique().tolist())
+    default_borough = "Manhattan" if "Manhattan" in boroughs else boroughs[0]
+    borough = st.sidebar.selectbox("Borough", boroughs, index=boroughs.index(default_borough))
 
-        st.subheader("Demand and supply")
-        demand_60min = st.slider("Demand (last 60 min)", 1, 500, 150)
-        supply_baseline = st.slider("Supply baseline (drivers)", 1, 200, 50)
+    zones_df = baselines[baselines["Borough"] == borough][["PULocationID", "Zone"]].drop_duplicates().sort_values("Zone")
+    zone_options = zones_df["Zone"].tolist()
+    default_zone = "Midtown Center" if "Midtown Center" in zone_options else zone_options[0]
+    zone_name = st.sidebar.selectbox("Zone", zone_options, index=zone_options.index(default_zone))
+    pu_location = int(zones_df[zones_df["Zone"] == zone_name]["PULocationID"].iloc[0])
 
-        st.subheader("Weather")
-        temp = st.slider("Temperature (F)", 0, 100, 72)
-        precip = st.slider("Precipitation (inches)", 0.0, 2.0, 0.0, step=0.1)
-        rain_flag = 1 if precip > 0.1 else 0
+    day_of_week = st.sidebar.selectbox("Day of week", options=list(range(7)), format_func=lambda i: DAY_NAMES[i], index=2)
+    hour = st.sidebar.slider("Hour of day (local)", 0, 23, 18)
 
-    # Demo z-score normalization (production pipeline computes this from training distribution).
-    mean_demand = 120.0
-    std_demand = 40.0
-    demand_zscore = (demand_60min - mean_demand) / std_demand
+    row = baselines[
+        (baselines["PULocationID"] == pu_location)
+        & (baselines["day_of_week"] == day_of_week)
+        & (baselines["hour"] == hour)
+    ]
+    if row.empty:
+        row = baselines[(baselines["PULocationID"] == pu_location)].head(1)
+    row = row.iloc[0]
 
-    input_dict = {name: 0.0 for name in feature_names}
-    input_dict.update(
-        {
-            "hour": float(hour),
-            "day_of_week": float(day_of_week),
-            "demand_60min": float(demand_60min),
-            "supply_baseline": float(supply_baseline),
-            "demand_zscore": float(demand_zscore),
-            "temperature_f": float(temp),
-            "precipitation_in": float(precip),
-            "weather_is_rain": float(rain_flag),
-            "is_weekend": 1.0 if day_of_week >= 5 else 0.0,
-            "is_rush_hour": 1.0 if (7 <= hour <= 10 or 16 <= hour <= 20) else 0.0,
+    train_baseline = float(row["train_baseline"])
+    st.sidebar.subheader("Recent demand (known before hour)")
+    lag_1h = st.sidebar.number_input("Trips 1 hour ago", min_value=0.0, max_value=5000.0, value=float(round(row["typical_lag_1h"], 1)), step=1.0)
+    lag_2h = st.sidebar.number_input("Trips 2 hours ago", min_value=0.0, max_value=5000.0, value=float(round(max(row["typical_lag_1h"], 0), 1)), step=1.0)
+    lag_24h = st.sidebar.number_input("Trips yesterday (same hour)", min_value=0.0, max_value=5000.0, value=float(round(row["typical_lag_24h"], 1)), step=1.0)
+    lag_168h = st.sidebar.number_input("Trips last week (same hour)", min_value=0.0, max_value=5000.0, value=float(round(row["typical_lag_168h"], 1)), step=1.0)
+
+    roll_3h = (lag_1h + lag_2h + float(row["typical_lag_1h"])) / 3.0
+    roll_24h = float(row["typical_roll_24h_mean"])
+
+    has_weather = all(c in feature_names for c in ["temperature_f", "precipitation_in", "wind_speed_mph", "is_rain", "is_snow"])
+    weather_inputs = {}
+    if has_weather:
+        st.sidebar.subheader("Weather (forecast/observed)")
+        temp_f = st.sidebar.slider("Temperature (F)", -10, 110, 45)
+        precip_in = st.sidebar.slider("Precipitation (inches/hour)", 0.0, 1.0, 0.0, step=0.01)
+        wind_mph = st.sidebar.slider("Wind speed (mph)", 0.0, 60.0, 8.0, step=0.5)
+        is_rain = 1 if precip_in >= 0.02 and temp_f > 32 else 0
+        is_snow = 1 if precip_in >= 0.02 and temp_f <= 32 else 0
+        weather_inputs = {
+            "temperature_f": float(temp_f),
+            "precipitation_in": float(precip_in),
+            "wind_speed_mph": float(wind_mph),
+            "is_rain": float(is_rain),
+            "is_snow": float(is_snow),
         }
-    )
 
-    input_df = pd.DataFrame([input_dict])[feature_names]
+    # Build feature row
+    def make_input(hour_v: int, dow_v: int, lag1: float, lag2: float, lag24: float, lag168: float, roll3: float, roll24: float, base_row: pd.Series) -> pd.DataFrame:
+        # approximate day_of_month as 15 for profile view; exact value not critical
+        values = {
+            "hour": float(hour_v),
+            "day_of_week": float(dow_v),
+            "day_of_month": 15.0,
+            "is_weekend": 1.0 if dow_v >= 5 else 0.0,
+            "is_rush_hour": 1.0 if hour_v in [7, 8, 9, 16, 17, 18, 19] else 0.0,
+            "hour_sin": float(__import__("math").sin(2 * __import__("math").pi * hour_v / 24)),
+            "hour_cos": float(__import__("math").cos(2 * __import__("math").pi * hour_v / 24)),
+            "dow_sin": float(__import__("math").sin(2 * __import__("math").pi * dow_v / 7)),
+            "dow_cos": float(__import__("math").cos(2 * __import__("math").pi * dow_v / 7)),
+            "PULocationID": float(pu_location),
+            "demand_lag_1h": float(lag1),
+            "demand_lag_2h": float(lag2),
+            "demand_lag_24h": float(lag24),
+            "demand_lag_168h": float(lag168),
+            "demand_roll_3h_mean": float(roll3),
+            "demand_roll_24h_mean": float(roll24),
+        }
+        values.update(weather_inputs)
+        # fill any missing expected feature with 0
+        return pd.DataFrame([{name: float(values.get(name, 0.0)) for name in feature_names}])[feature_names]
+
+    input_df = make_input(hour, day_of_week, lag_1h, lag_2h, lag_24h, lag_168h, roll_3h, roll_24h, row)
     dmatrix = xgb.DMatrix(input_df, feature_names=feature_names)
-    surge_prediction = float(model.predict(dmatrix)[0])
-    surge_prediction = max(1.0, min(5.0, surge_prediction))
+    pred_ratio = float(model.predict(dmatrix)[0])
+    pred_ratio_display = clamp(pred_ratio, 1.0, 5.0)
+    pred_demand = pred_ratio * train_baseline
 
-    if surge_prediction < 1.2:
-        demand_label = "Low demand"
-    elif surge_prediction > 2.0:
-        demand_label = "High demand"
+    if pred_ratio_display < 1.2:
+        level = "Low"
+    elif pred_ratio_display < 2.0:
+        level = "Moderate"
     else:
-        demand_label = "Moderate demand"
+        level = "High"
 
     col1, col2 = st.columns([1, 1])
     with col1:
         st.markdown(
             f"""
         <div class="metric-card">
-            <h4 style='margin:0; color:#888;'>PREDICTED SURGE</h4>
-            <h1 style='margin:0; font-size: 4.5rem; color:#ffcc00;'>{surge_prediction:.2f}x</h1>
-            <p style='margin:0; color:#d1d5db;'>{demand_label}</p>
+            <h4 style='margin:0; color:#888;'>PREDICTED SURGE MULTIPLIER</h4>
+            <h1 style='margin:0; font-size: 4.2rem; color:#ffcc00;'>{pred_ratio_display:.2f}x</h1>
+            <p style='margin:0; color:#d1d5db;'>{level} demand pressure · {zone_name}, {borough}</p>
+        </div>
+        """,
+            unsafe_allow_html=True,
+        )
+        st.markdown(
+            f"""
+        <div class="metric-card">
+            <h4 style='margin:0; color:#888;'>PREDICTED DEMAND VS BASELINE</h4>
+            <p style='margin:0; color:#f3f4f6; font-size:1.1rem;'>Predicted: <b>{pred_demand:.1f}</b> trips/hour · Historical baseline: <b>{train_baseline:.1f}</b> trips/hour</p>
+            <p style='margin:6px 0 0; color:#9ca3af; font-size:0.9rem;'>Baseline is the train-only mean for this zone/hour/day-of-week.</p>
         </div>
         """,
             unsafe_allow_html=True,
         )
 
-        fig = go.Figure(
+        gauge = go.Figure(
             go.Indicator(
                 mode="gauge+number",
-                value=surge_prediction,
+                value=pred_ratio_display,
                 domain={"x": [0, 1], "y": [0, 1]},
                 title={"text": "Surge multiplier", "font": {"size": 22}},
                 gauge={
@@ -171,27 +261,16 @@ def main():
                 },
             )
         )
-        fig.update_layout(
-            paper_bgcolor="rgba(0,0,0,0)",
-            font={"color": "white", "family": "Arial"},
-            margin={"l": 20, "r": 20, "t": 50, "b": 20},
-        )
-        st.plotly_chart(fig, width='stretch')
+        gauge.update_layout(paper_bgcolor="rgba(0,0,0,0)", font={"color": "white"}, margin={"l": 20, "r": 20, "t": 50, "b": 20})
+        st.plotly_chart(gauge, width='stretch')
 
     with col2:
-        st.subheader("Model feature importance")
+        st.subheader("Top feature importance")
         importance_df = load_importance()
         if importance_df is not None and not importance_df.empty:
-            fig_imp = go.Figure(
-                go.Bar(
-                    x=importance_df["importance_gain"],
-                    y=importance_df["feature"],
-                    orientation="h",
-                    marker_color="#ffcc00",
-                )
-            )
+            fig_imp = go.Figure(go.Bar(x=importance_df["importance_gain"], y=importance_df["feature"], orientation="h", marker_color="#ffcc00"))
             fig_imp.update_layout(
-                title="Top features by gain (demo artifact)",
+                title="Top features by gain (chronological validation model)",
                 paper_bgcolor="rgba(0,0,0,0)",
                 plot_bgcolor="rgba(0,0,0,0)",
                 font={"color": "white"},
@@ -200,29 +279,47 @@ def main():
             )
             st.plotly_chart(fig_imp, width='stretch')
         else:
-            st.warning("Feature importance file not found (`output/models/feature_importance.csv`).")
+            st.warning("Feature importance file not found.")
 
         st.subheader("Input state")
-        st.table(
-            pd.DataFrame(
-                {
-                    "Feature": ["Demand z-score", "Rush hour", "Weekend", "Raining"],
-                    "Value": [
-                        f"{demand_zscore:.2f}",
-                        "Yes" if input_dict["is_rush_hour"] else "No",
-                        "Yes" if input_dict["is_weekend"] else "No",
-                        "Yes" if rain_flag else "No",
-                    ],
-                }
-            )
-        )
+        st.table(pd.DataFrame({
+            "Feature": ["Zone baseline (trips/hr)", "Lag 1h", "Lag 24h", "Lag 168h", "Rolling 24h mean"],
+            "Value": [f"{train_baseline:.1f}", f"{lag_1h:.1f}", f"{lag_24h:.1f}", f"{lag_168h:.1f}", f"{roll_24h:.1f}"],
+        }))
+
+    # 24-hour profile for selected zone/day
+    st.subheader("24-hour surge profile (selected zone/day)")
+    st.caption("Profile uses the selected recent-demand inputs as context; each hour uses that hour's train-only baseline from zone_baselines.csv.")
+    profile_rows = []
+    zone_day = baselines[(baselines["PULocationID"] == pu_location) & (baselines["day_of_week"] == day_of_week)].set_index("hour")
+    for h in range(24):
+        base_row_h = zone_day.loc[h] if h in zone_day.index else row
+        inp = make_input(h, day_of_week, lag_1h, lag_2h, lag_24h, lag_168h, roll_3h, float(base_row_h.get("typical_roll_24h_mean", roll_24h)), base_row_h)
+        p = float(model.predict(xgb.DMatrix(inp, feature_names=feature_names))[0])
+        p = clamp(p, 1.0, 5.0)
+        profile_rows.append({"hour": h, "predicted_surge": p, "train_baseline": float(base_row_h.get("train_baseline", train_baseline))})
+    profile = pd.DataFrame(profile_rows)
+
+    fig_prof = go.Figure()
+    fig_prof.add_trace(go.Scatter(x=profile["hour"], y=profile["predicted_surge"], mode="lines+markers", name="Predicted surge", line={"color": "#ffcc00"}))
+    fig_prof.add_hline(y=1.0, line_dash="dash", line_color="#6b7280", annotation_text="Baseline (1.0x)")
+    fig_prof.update_layout(
+        title=f"Predicted surge by hour — {zone_name} ({DAY_NAMES[day_of_week]})",
+        xaxis_title="Hour of day",
+        yaxis_title="Surge multiplier",
+        paper_bgcolor="rgba(0,0,0,0)",
+        plot_bgcolor="rgba(0,0,0,0)",
+        font={"color": "white"},
+        margin={"l": 20, "r": 20, "t": 50, "b": 20},
+        yaxis={"range": [0.8, max(2.5, float(profile["predicted_surge"].max()) + 0.2)]},
+    )
+    st.plotly_chart(fig_prof, width='stretch')
 
     st.markdown("---")
     st.caption(
-        "NYC Taxi Surge Engine â€” Streamlit demo. Pipeline code (PySpark/XGBoost training) remains in the repository; serving uses lightweight artifacts only."
+        "Model trained on real NYC TLC 2024 data (Modal). No current-window demand/fare leakage features; lags/baselines are past-only."
     )
 
 
 if __name__ == "__main__":
     main()
-
